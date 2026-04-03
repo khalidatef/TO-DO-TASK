@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  OnDestroy,
   PLATFORM_ID,
   afterNextRender,
   computed,
@@ -13,6 +14,8 @@ import { FormsModule } from '@angular/forms';
 type Priority = 'high' | 'medium' | 'low';
 type Status = 'not-started' | 'in-progress' | 'done';
 type Filter = 'all' | Status;
+type SessionType = 'focus' | 'break';
+type Theme = 'dark' | 'light';
 
 interface Task {
   id: string;
@@ -51,7 +54,6 @@ interface PriorityOption {
 
 interface StatusOption {
   value: Status;
-  label: string;
   shortLabel: string;
   icon: string;
 }
@@ -61,7 +63,23 @@ interface QuickSuggestion {
   priority: Priority;
 }
 
+interface TimerPreset {
+  focus: number;
+  break: number;
+  label: string;
+}
+
+interface TimerSnapshot {
+  focusMinutes: number;
+  breakMinutes: number;
+  sessionType: SessionType;
+  timeLeftSeconds: number;
+  completedFocusSessions: number;
+}
+
 const STORAGE_KEY = 'personal-daily-board-v1';
+const THEME_STORAGE_KEY = 'task-deck-theme-v1';
+const TIMER_STORAGE_KEY = 'task-deck-timer-v1';
 
 const PRIORITY_LABELS: Record<Priority, string> = {
   high: 'High',
@@ -100,7 +118,7 @@ const STATUS_WEIGHT: Record<Status, number> = {
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class App {
+export class App implements OnDestroy {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly isBrowser = isPlatformBrowser(this.platformId);
   private readonly dateFormatter = new Intl.DateTimeFormat('en-US', {
@@ -113,14 +131,23 @@ export class App {
     hour: 'numeric',
     minute: '2-digit',
   });
+  private intervalId: ReturnType<typeof setInterval> | null = null;
 
   protected draftTitle = '';
   protected draftNote = '';
   protected draftPriority: Priority = 'medium';
 
+  protected readonly theme = signal<Theme>('dark');
   protected readonly todayLabel = signal('Loading your board');
   protected readonly activeFilter = signal<Filter>('all');
   private readonly taskItems = signal<Task[]>([]);
+
+  protected readonly focusMinutes = signal(50);
+  protected readonly breakMinutes = signal(10);
+  protected readonly sessionType = signal<SessionType>('focus');
+  protected readonly timeLeftSeconds = signal(50 * 60);
+  protected readonly timerRunning = signal(false);
+  protected readonly completedFocusSessions = signal(0);
 
   protected readonly filters: FilterOption[] = [
     { id: 'all', label: 'All' },
@@ -136,9 +163,9 @@ export class App {
   ];
 
   protected readonly statusOptions: StatusOption[] = [
-    { value: 'not-started', label: 'Not started', shortLabel: 'Todo', icon: '○' },
-    { value: 'in-progress', label: 'In progress', shortLabel: 'Doing', icon: '◔' },
-    { value: 'done', label: 'Done', shortLabel: 'Done', icon: '✓' },
+    { value: 'not-started', shortLabel: 'Todo', icon: '○' },
+    { value: 'in-progress', shortLabel: 'Doing', icon: '◔' },
+    { value: 'done', shortLabel: 'Done', icon: '✓' },
   ];
 
   protected readonly quickSuggestions: QuickSuggestion[] = [
@@ -146,6 +173,12 @@ export class App {
     { label: 'Finish one deep-work block', priority: 'high' },
     { label: 'Reply to key messages', priority: 'medium' },
     { label: 'Reset tomorrow in 10 minutes', priority: 'low' },
+  ];
+
+  protected readonly timerPresets: TimerPreset[] = [
+    { focus: 50, break: 10, label: '50 / 10' },
+    { focus: 75, break: 15, label: '75 / 15' },
+    { focus: 90, break: 20, label: '90 / 20' },
   ];
 
   protected readonly taskCount = computed(() => this.taskItems().length);
@@ -221,13 +254,46 @@ export class App {
     return `${done} done, ${doing} active, ${todo} waiting in the queue.`;
   });
 
+  protected readonly timerLabel = computed(() =>
+    this.sessionType() === 'focus' ? 'Focus Session' : 'Break Session',
+  );
+  protected readonly timerHint = computed(() =>
+    this.sessionType() === 'focus'
+      ? 'Stay in the zone until the timer closes.'
+      : 'Step away for a few minutes and reset your head.',
+  );
+  protected readonly formattedTimer = computed(() => {
+    const totalSeconds = this.timeLeftSeconds();
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  });
+  protected readonly timerProgress = computed(() => {
+    const total = this.currentSessionMinutes() * 60;
+    const elapsed = total - this.timeLeftSeconds();
+    return total ? Math.max(0, Math.min(100, Math.round((elapsed / total) * 100))) : 0;
+  });
+
   constructor() {
     if (this.isBrowser) {
       afterNextRender(() => {
         this.todayLabel.set(this.dateFormatter.format(new Date()));
         this.restoreTasks();
+        this.restoreTheme();
+        this.restoreTimer();
+        this.applyTheme();
       });
     }
+  }
+
+  ngOnDestroy(): void {
+    this.clearTimerInterval();
+  }
+
+  protected setTheme(theme: Theme): void {
+    this.theme.set(theme);
+    this.applyTheme();
+    this.persistTheme();
   }
 
   protected addTask(): void {
@@ -309,7 +375,78 @@ export class App {
     return this.timeFormatter.format(new Date(timestamp));
   }
 
-  private createTask(title: string, priority: Priority, note = '', status: Status): Task {
+  protected setSession(session: SessionType): void {
+    this.pauseTimer();
+    this.sessionType.set(session);
+    this.timeLeftSeconds.set(this.sessionMinutes(session) * 60);
+    this.persistTimer();
+  }
+
+  protected startOrPauseTimer(): void {
+    if (this.timerRunning()) {
+      this.pauseTimer();
+      return;
+    }
+
+    if (!this.isBrowser) {
+      return;
+    }
+
+    this.timerRunning.set(true);
+    this.clearTimerInterval();
+    this.intervalId = setInterval(() => this.tickTimer(), 1000);
+  }
+
+  protected resetTimer(): void {
+    this.pauseTimer();
+    this.timeLeftSeconds.set(this.currentSessionMinutes() * 60);
+    this.persistTimer();
+  }
+
+  protected skipSession(): void {
+    this.pauseTimer();
+    this.advanceSession();
+  }
+
+  protected updateFocusMinutes(value: string): void {
+    const minutes = this.coerceMinutes(value, 5, 180, 50);
+    this.focusMinutes.set(minutes);
+
+    if (this.sessionType() === 'focus' && !this.timerRunning()) {
+      this.timeLeftSeconds.set(minutes * 60);
+    }
+
+    this.persistTimer();
+  }
+
+  protected updateBreakMinutes(value: string): void {
+    const minutes = this.coerceMinutes(value, 1, 60, 10);
+    this.breakMinutes.set(minutes);
+
+    if (this.sessionType() === 'break' && !this.timerRunning()) {
+      this.timeLeftSeconds.set(minutes * 60);
+    }
+
+    this.persistTimer();
+  }
+
+  protected applyTimerPreset(focus: number, breakMinutes: number): void {
+    this.focusMinutes.set(focus);
+    this.breakMinutes.set(breakMinutes);
+
+    if (!this.timerRunning()) {
+      this.timeLeftSeconds.set(this.currentSessionMinutes() * 60);
+    }
+
+    this.persistTimer();
+  }
+
+  private createTask(
+    title: string,
+    priority: Priority,
+    note = '',
+    status: Status,
+  ): Task {
     return {
       id: this.createId(),
       title,
@@ -327,12 +464,100 @@ export class App {
     );
   }
 
+  private currentSessionMinutes(): number {
+    return this.sessionType() === 'focus' ? this.focusMinutes() : this.breakMinutes();
+  }
+
+  private sessionMinutes(session: SessionType): number {
+    return session === 'focus' ? this.focusMinutes() : this.breakMinutes();
+  }
+
+  private tickTimer(): void {
+    const nextValue = this.timeLeftSeconds() - 1;
+
+    if (nextValue > 0) {
+      this.timeLeftSeconds.set(nextValue);
+      this.persistTimer();
+      return;
+    }
+
+    this.pauseTimer();
+    this.advanceSession();
+  }
+
+  private advanceSession(): void {
+    const current = this.sessionType();
+
+    if (current === 'focus') {
+      this.completedFocusSessions.update((count) => count + 1);
+      this.sessionType.set('break');
+      this.timeLeftSeconds.set(this.breakMinutes() * 60);
+    } else {
+      this.sessionType.set('focus');
+      this.timeLeftSeconds.set(this.focusMinutes() * 60);
+    }
+
+    this.persistTimer();
+  }
+
+  private pauseTimer(): void {
+    this.timerRunning.set(false);
+    this.clearTimerInterval();
+    this.persistTimer();
+  }
+
+  private clearTimerInterval(): void {
+    if (this.intervalId !== null) {
+      clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+  }
+
+  private coerceMinutes(
+    value: string,
+    min: number,
+    max: number,
+    fallback: number,
+  ): number {
+    const parsed = Number.parseInt(value, 10);
+
+    if (Number.isNaN(parsed)) {
+      return fallback;
+    }
+
+    return Math.max(min, Math.min(max, parsed));
+  }
+
   private persistTasks(): void {
     if (!this.isBrowser) {
       return;
     }
 
     localStorage.setItem(STORAGE_KEY, JSON.stringify(this.taskItems()));
+  }
+
+  private persistTheme(): void {
+    if (!this.isBrowser) {
+      return;
+    }
+
+    localStorage.setItem(THEME_STORAGE_KEY, this.theme());
+  }
+
+  private persistTimer(): void {
+    if (!this.isBrowser) {
+      return;
+    }
+
+    const snapshot: TimerSnapshot = {
+      focusMinutes: this.focusMinutes(),
+      breakMinutes: this.breakMinutes(),
+      sessionType: this.sessionType(),
+      timeLeftSeconds: this.timeLeftSeconds(),
+      completedFocusSessions: this.completedFocusSessions(),
+    };
+
+    localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(snapshot));
   }
 
   private restoreTasks(): void {
@@ -358,6 +583,53 @@ export class App {
     } catch {
       localStorage.removeItem(STORAGE_KEY);
     }
+  }
+
+  private restoreTheme(): void {
+    const storedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+
+    if (storedTheme === 'dark' || storedTheme === 'light') {
+      this.theme.set(storedTheme);
+    }
+  }
+
+  private restoreTimer(): void {
+    const rawTimer = localStorage.getItem(TIMER_STORAGE_KEY);
+
+    if (!rawTimer) {
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(rawTimer) as Partial<TimerSnapshot>;
+
+      if (
+        typeof parsed.focusMinutes !== 'number' ||
+        typeof parsed.breakMinutes !== 'number' ||
+        typeof parsed.timeLeftSeconds !== 'number' ||
+        typeof parsed.completedFocusSessions !== 'number' ||
+        (parsed.sessionType !== 'focus' && parsed.sessionType !== 'break')
+      ) {
+        localStorage.removeItem(TIMER_STORAGE_KEY);
+        return;
+      }
+
+      this.focusMinutes.set(this.coerceMinutes(String(parsed.focusMinutes), 5, 180, 50));
+      this.breakMinutes.set(this.coerceMinutes(String(parsed.breakMinutes), 1, 60, 10));
+      this.sessionType.set(parsed.sessionType);
+      this.completedFocusSessions.set(Math.max(0, parsed.completedFocusSessions));
+
+      const maxSeconds = this.sessionMinutes(parsed.sessionType) * 60;
+      const timeLeft = Math.max(1, Math.min(maxSeconds, parsed.timeLeftSeconds));
+      this.timeLeftSeconds.set(timeLeft);
+      this.timerRunning.set(false);
+    } catch {
+      localStorage.removeItem(TIMER_STORAGE_KEY);
+    }
+  }
+
+  private applyTheme(): void {
+    document.documentElement.dataset['theme'] = this.theme();
   }
 
   private normalizeStoredTask(value: unknown): Task | null {

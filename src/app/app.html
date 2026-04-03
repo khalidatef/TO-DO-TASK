@@ -4,11 +4,33 @@
 
   <section class="hero-card">
     <div class="hero-copy">
-      <span class="eyebrow">PERSONAL TASK DECK</span>
-      <h1>Clean tasks. Clear status. Zero clutter.</h1>
+      <div class="hero-head">
+        <span class="eyebrow">PERSONAL TASK DECK</span>
+
+        <div class="theme-switch">
+          <button
+            type="button"
+            class="theme-button"
+            [class.is-active]="theme() === 'dark'"
+            (click)="setTheme('dark')"
+          >
+            Dark
+          </button>
+          <button
+            type="button"
+            class="theme-button"
+            [class.is-active]="theme() === 'light'"
+            (click)="setTheme('light')"
+          >
+            Light
+          </button>
+        </div>
+      </div>
+
+      <h1>Clean tasks. Clear status. Built-in focus mode.</h1>
       <p>
-        A compact dark board for planning the day, marking what is active, and
-        clearing finished work fast.
+        A compact board for planning the day, tracking task status, and jumping
+        into timed focus sessions without leaving the page.
       </p>
     </div>
 
@@ -199,6 +221,90 @@
     </div>
 
     <aside class="side-stack">
+      <section class="panel timer-panel" [attr.data-session]="sessionType()">
+        <div class="panel-heading timer-heading">
+          <div>
+            <span class="panel-eyebrow">Focus Timer</span>
+            <h2>{{ timerLabel() }}</h2>
+          </div>
+          <span class="timer-rounds">{{ completedFocusSessions() }} rounds</span>
+        </div>
+
+        <div class="session-tabs">
+          <button
+            type="button"
+            class="session-pill"
+            [class.is-active]="sessionType() === 'focus'"
+            (click)="setSession('focus')"
+          >
+            Focus
+          </button>
+          <button
+            type="button"
+            class="session-pill"
+            [class.is-active]="sessionType() === 'break'"
+            (click)="setSession('break')"
+          >
+            Break
+          </button>
+        </div>
+
+        <div class="timer-face" [attr.data-session]="sessionType()">
+          <span class="timer-value">{{ formattedTimer() }}</span>
+          <p>{{ timerHint() }}</p>
+
+          <div class="timer-track">
+            <span [style.width.%]="timerProgress()"></span>
+          </div>
+        </div>
+
+        <div class="timer-actions">
+          <button type="button" class="primary-button" (click)="startOrPauseTimer()">
+            {{ timerRunning() ? 'Pause' : 'Start' }}
+          </button>
+          <button type="button" class="ghost-button" (click)="resetTimer()">Reset</button>
+          <button type="button" class="ghost-button" (click)="skipSession()">Skip</button>
+        </div>
+
+        <div class="timer-settings">
+          <label class="field timer-field">
+            <span>Focus min</span>
+            <input
+              type="number"
+              min="5"
+              max="180"
+              step="5"
+              [value]="focusMinutes()"
+              (input)="updateFocusMinutes($any($event.target).value)"
+            />
+          </label>
+
+          <label class="field timer-field">
+            <span>Break min</span>
+            <input
+              type="number"
+              min="1"
+              max="60"
+              step="1"
+              [value]="breakMinutes()"
+              (input)="updateBreakMinutes($any($event.target).value)"
+            />
+          </label>
+        </div>
+
+        <div class="preset-row">
+          @for (preset of timerPresets; track preset.label) {
+            <button
+              type="button"
+              class="chip"
+              (click)="applyTimerPreset(preset.focus, preset.break)"
+            >
+              {{ preset.label }}
+            </button>
+          }
+        </div>
+      </section>
+
       <section class="panel summary-card">
         <span class="panel-eyebrow">Overview</span>
         <h2>{{ focusMessage() }}</h2>
