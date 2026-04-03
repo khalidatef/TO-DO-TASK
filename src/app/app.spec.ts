@@ -14,10 +14,14 @@ describe('App', () => {
     expect(app).toBeTruthy();
   });
 
-  it('should render title', async () => {
+  it('should render the updated dark board UI', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
+    fixture.detectChanges();
+
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain('Hello, TO-DO-TASK');
+
+    expect(compiled.querySelector('h1')?.textContent).toContain('Clean tasks. Clear status. Zero clutter.');
+    expect(compiled.querySelector('.primary-button')?.textContent).toContain('Add task');
   });
 });

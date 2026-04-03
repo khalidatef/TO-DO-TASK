@@ -1,12 +1,446 @@
-import { Component, signal } from '@angular/core';
-import { RouterOutlet } from '@angular/router';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  PLATFORM_ID,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+
+type Priority = 'high' | 'medium' | 'low';
+type Status = 'not-started' | 'in-progress' | 'done';
+type Filter = 'all' | Status;
+
+interface Task {
+  id: string;
+  title: string;
+  note: string;
+  priority: Priority;
+  status: Status;
+  createdAt: string;
+}
+
+interface LegacyTask {
+  id: string;
+  title: string;
+  note: string;
+  priority: Priority;
+  done: boolean;
+  createdAt: string;
+}
+
+interface TaskCounts {
+  all: number;
+  'not-started': number;
+  'in-progress': number;
+  done: number;
+}
+
+interface FilterOption {
+  id: Filter;
+  label: string;
+}
+
+interface PriorityOption {
+  value: Priority;
+  label: string;
+}
+
+interface StatusOption {
+  value: Status;
+  label: string;
+  shortLabel: string;
+  icon: string;
+}
+
+interface QuickSuggestion {
+  label: string;
+  priority: Priority;
+}
+
+const STORAGE_KEY = 'personal-daily-board-v1';
+
+const PRIORITY_LABELS: Record<Priority, string> = {
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+};
+
+const STATUS_LABELS: Record<Status, string> = {
+  'not-started': 'Not started',
+  'in-progress': 'In progress',
+  done: 'Done',
+};
+
+const STATUS_ICONS: Record<Status, string> = {
+  'not-started': '○',
+  'in-progress': '◔',
+  done: '✓',
+};
+
+const PRIORITY_WEIGHT: Record<Priority, number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+const STATUS_WEIGHT: Record<Status, number> = {
+  'in-progress': 3,
+  'not-started': 2,
+  done: 1,
+};
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet],
+  imports: [FormsModule],
   templateUrl: './app.html',
-  styleUrl: './app.css'
+  styleUrl: './app.css',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class App {
-  protected readonly title = signal('TO-DO-TASK');
+  private readonly platformId = inject(PLATFORM_ID);
+  private readonly isBrowser = isPlatformBrowser(this.platformId);
+  private readonly dateFormatter = new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  private readonly timeFormatter = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+
+  protected draftTitle = '';
+  protected draftNote = '';
+  protected draftPriority: Priority = 'medium';
+
+  protected readonly todayLabel = signal('Loading your board');
+  protected readonly activeFilter = signal<Filter>('all');
+  private readonly taskItems = signal<Task[]>([]);
+
+  protected readonly filters: FilterOption[] = [
+    { id: 'all', label: 'All' },
+    { id: 'not-started', label: 'Todo' },
+    { id: 'in-progress', label: 'Doing' },
+    { id: 'done', label: 'Done' },
+  ];
+
+  protected readonly priorityOptions: PriorityOption[] = [
+    { value: 'high', label: 'High' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'low', label: 'Low' },
+  ];
+
+  protected readonly statusOptions: StatusOption[] = [
+    { value: 'not-started', label: 'Not started', shortLabel: 'Todo', icon: '○' },
+    { value: 'in-progress', label: 'In progress', shortLabel: 'Doing', icon: '◔' },
+    { value: 'done', label: 'Done', shortLabel: 'Done', icon: '✓' },
+  ];
+
+  protected readonly quickSuggestions: QuickSuggestion[] = [
+    { label: 'Review the top 3 priorities', priority: 'high' },
+    { label: 'Finish one deep-work block', priority: 'high' },
+    { label: 'Reply to key messages', priority: 'medium' },
+    { label: 'Reset tomorrow in 10 minutes', priority: 'low' },
+  ];
+
+  protected readonly taskCount = computed(() => this.taskItems().length);
+  protected readonly counts = computed<TaskCounts>(() => {
+    const items = this.taskItems();
+    const notStarted = items.filter((task) => task.status === 'not-started').length;
+    const inProgress = items.filter((task) => task.status === 'in-progress').length;
+    const done = items.filter((task) => task.status === 'done').length;
+
+    return {
+      all: items.length,
+      'not-started': notStarted,
+      'in-progress': inProgress,
+      done,
+    };
+  });
+  protected readonly completedCount = computed(() => this.counts().done);
+  protected readonly remainingCount = computed(() => this.taskCount() - this.completedCount());
+  protected readonly completionRate = computed(() => {
+    const total = this.taskCount();
+    return total ? Math.round((this.completedCount() / total) * 100) : 0;
+  });
+  protected readonly orderedTasks = computed(() => this.sortTasks(this.taskItems()));
+  protected readonly filteredTasks = computed(() => {
+    const filter = this.activeFilter();
+    const items = this.orderedTasks();
+    return filter === 'all' ? items : items.filter((task) => task.status === filter);
+  });
+  protected readonly topPriorityTask = computed(
+    () => this.orderedTasks().find((task) => task.status !== 'done') ?? null,
+  );
+  protected readonly focusMessage = computed(() => {
+    const total = this.taskCount();
+    const remaining = this.remainingCount();
+    const doing = this.counts()['in-progress'];
+
+    if (!total) {
+      return 'Blank board, ready to load.';
+    }
+
+    if (!remaining) {
+      return 'Everything is wrapped.';
+    }
+
+    if (doing) {
+      return `${doing} task${doing > 1 ? 's' : ''} in progress`;
+    }
+
+    if (remaining === 1) {
+      return 'One task left';
+    }
+
+    return `${remaining} tasks still open`;
+  });
+  protected readonly progressMessage = computed(() => {
+    const total = this.taskCount();
+    const done = this.completedCount();
+    const todo = this.counts()['not-started'];
+    const doing = this.counts()['in-progress'];
+
+    if (!total) {
+      return 'Add a few real tasks, keep the list tight, and move through the day without noise.';
+    }
+
+    if (done === total) {
+      return 'Clear the finished work and start the next day with a clean slate.';
+    }
+
+    if (!doing) {
+      return `You have ${todo} queued item${todo > 1 ? 's' : ''}. Start the next one and keep momentum.`;
+    }
+
+    return `${done} done, ${doing} active, ${todo} waiting in the queue.`;
+  });
+
+  constructor() {
+    if (this.isBrowser) {
+      afterNextRender(() => {
+        this.todayLabel.set(this.dateFormatter.format(new Date()));
+        this.restoreTasks();
+      });
+    }
+  }
+
+  protected addTask(): void {
+    const title = this.draftTitle.trim();
+    const note = this.draftNote.trim();
+
+    if (!title) {
+      return;
+    }
+
+    this.taskItems.update((items) => [
+      this.createTask(title, this.draftPriority, note, 'not-started'),
+      ...items,
+    ]);
+    this.draftTitle = '';
+    this.draftNote = '';
+    this.draftPriority = 'medium';
+    this.activeFilter.set('all');
+    this.persistTasks();
+  }
+
+  protected addSuggestion(label: string, priority: Priority): void {
+    this.taskItems.update((items) => [
+      this.createTask(label, priority, '', 'not-started'),
+      ...items,
+    ]);
+    this.activeFilter.set('all');
+    this.persistTasks();
+  }
+
+  protected setFilter(filter: Filter): void {
+    this.activeFilter.set(filter);
+  }
+
+  protected setTaskStatus(id: string, status: Status): void {
+    this.taskItems.update((items) =>
+      items.map((task) => (task.id === id ? { ...task, status } : task)),
+    );
+    this.persistTasks();
+  }
+
+  protected removeTask(id: string): void {
+    this.taskItems.update((items) => items.filter((task) => task.id !== id));
+    this.persistTasks();
+  }
+
+  protected clearCompleted(): void {
+    if (!this.completedCount()) {
+      return;
+    }
+
+    this.taskItems.update((items) => items.filter((task) => task.status !== 'done'));
+    this.activeFilter.set('all');
+    this.persistTasks();
+  }
+
+  protected countForFilter(filter: Filter): number {
+    return this.counts()[filter];
+  }
+
+  protected priorityLabel(priority: Priority): string {
+    return PRIORITY_LABELS[priority];
+  }
+
+  protected statusLabel(status: Status): string {
+    return STATUS_LABELS[status];
+  }
+
+  protected statusIcon(status: Status): string {
+    return STATUS_ICONS[status];
+  }
+
+  protected currentPriorityLabel(): string {
+    const topTask = this.topPriorityTask();
+    return topTask ? this.priorityLabel(topTask.priority) : 'Balanced';
+  }
+
+  protected formatTime(timestamp: string): string {
+    return this.timeFormatter.format(new Date(timestamp));
+  }
+
+  private createTask(title: string, priority: Priority, note = '', status: Status): Task {
+    return {
+      id: this.createId(),
+      title,
+      note,
+      priority,
+      status,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  private createId(): string {
+    return (
+      globalThis.crypto?.randomUUID?.() ??
+      `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    );
+  }
+
+  private persistTasks(): void {
+    if (!this.isBrowser) {
+      return;
+    }
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(this.taskItems()));
+  }
+
+  private restoreTasks(): void {
+    const rawTasks = localStorage.getItem(STORAGE_KEY);
+
+    if (!rawTasks) {
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(rawTasks);
+
+      if (!Array.isArray(parsed)) {
+        localStorage.removeItem(STORAGE_KEY);
+        return;
+      }
+
+      const tasks = parsed
+        .map((value) => this.normalizeStoredTask(value))
+        .filter((task): task is Task => task !== null);
+
+      this.taskItems.set(tasks);
+    } catch {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  }
+
+  private normalizeStoredTask(value: unknown): Task | null {
+    if (this.isCurrentTask(value)) {
+      const title = value.title.trim();
+
+      if (!title) {
+        return null;
+      }
+
+      return {
+        ...value,
+        title,
+        note: value.note.trim(),
+      };
+    }
+
+    if (this.isLegacyTask(value)) {
+      const title = value.title.trim();
+
+      if (!title) {
+        return null;
+      }
+
+      return {
+        id: value.id,
+        title,
+        note: value.note.trim(),
+        priority: value.priority,
+        status: value.done ? 'done' : 'not-started',
+        createdAt: value.createdAt,
+      };
+    }
+
+    return null;
+  }
+
+  private isCurrentTask(value: unknown): value is Task {
+    if (typeof value !== 'object' || value === null) {
+      return false;
+    }
+
+    const candidate = value as Partial<Task>;
+
+    return (
+      typeof candidate.id === 'string' &&
+      typeof candidate.title === 'string' &&
+      typeof candidate.note === 'string' &&
+      typeof candidate.createdAt === 'string' &&
+      (candidate.priority === 'high' ||
+        candidate.priority === 'medium' ||
+        candidate.priority === 'low') &&
+      (candidate.status === 'not-started' ||
+        candidate.status === 'in-progress' ||
+        candidate.status === 'done')
+    );
+  }
+
+  private isLegacyTask(value: unknown): value is LegacyTask {
+    if (typeof value !== 'object' || value === null) {
+      return false;
+    }
+
+    const candidate = value as Partial<LegacyTask>;
+
+    return (
+      typeof candidate.id === 'string' &&
+      typeof candidate.title === 'string' &&
+      typeof candidate.note === 'string' &&
+      typeof candidate.createdAt === 'string' &&
+      typeof candidate.done === 'boolean' &&
+      (candidate.priority === 'high' ||
+        candidate.priority === 'medium' ||
+        candidate.priority === 'low')
+    );
+  }
+
+  private sortTasks(items: Task[]): Task[] {
+    return [...items].sort(
+      (left, right) =>
+        STATUS_WEIGHT[right.status] - STATUS_WEIGHT[left.status] ||
+        PRIORITY_WEIGHT[right.priority] - PRIORITY_WEIGHT[left.priority] ||
+        Date.parse(right.createdAt) - Date.parse(left.createdAt),
+    );
+  }
 }
