@@ -75,6 +75,7 @@ interface TimerSnapshot {
   sessionType: SessionType;
   timeLeftSeconds: number;
   completedFocusSessions: number;
+  breakRainEnabled: boolean;
 }
 
 const STORAGE_KEY = 'personal-daily-board-v1';
@@ -132,6 +133,10 @@ export class App implements OnDestroy {
     minute: '2-digit',
   });
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private endAudioTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private startAudio: HTMLAudioElement | null = null;
+  private endAudio: HTMLAudioElement | null = null;
+  private breakRainAudio: HTMLAudioElement | null = null;
 
   protected draftTitle = '';
   protected draftNote = '';
@@ -148,6 +153,7 @@ export class App implements OnDestroy {
   protected readonly timeLeftSeconds = signal(50 * 60);
   protected readonly timerRunning = signal(false);
   protected readonly completedFocusSessions = signal(0);
+  protected readonly breakRainEnabled = signal(false);
 
   protected readonly filters: FilterOption[] = [
     { id: 'all', label: 'All' },
@@ -282,12 +288,15 @@ export class App implements OnDestroy {
         this.restoreTheme();
         this.restoreTimer();
         this.applyTheme();
+        this.prepareAudio();
       });
     }
   }
 
   ngOnDestroy(): void {
     this.clearTimerInterval();
+    this.stopEndCue();
+    this.stopBreakRain();
   }
 
   protected setTheme(theme: Theme): void {
@@ -377,6 +386,7 @@ export class App implements OnDestroy {
 
   protected setSession(session: SessionType): void {
     this.pauseTimer();
+    this.stopEndCue();
     this.sessionType.set(session);
     this.timeLeftSeconds.set(this.sessionMinutes(session) * 60);
     this.persistTimer();
@@ -394,17 +404,22 @@ export class App implements OnDestroy {
 
     this.timerRunning.set(true);
     this.clearTimerInterval();
+    this.stopEndCue();
+    this.playStartCue();
     this.intervalId = setInterval(() => this.tickTimer(), 1000);
+    this.updateBreakSoundscape();
   }
 
   protected resetTimer(): void {
     this.pauseTimer();
+    this.stopEndCue();
     this.timeLeftSeconds.set(this.currentSessionMinutes() * 60);
     this.persistTimer();
   }
 
   protected skipSession(): void {
     this.pauseTimer();
+    this.stopEndCue();
     this.advanceSession();
   }
 
@@ -438,6 +453,17 @@ export class App implements OnDestroy {
       this.timeLeftSeconds.set(this.currentSessionMinutes() * 60);
     }
 
+    this.persistTimer();
+  }
+
+  protected toggleBreakRain(): void {
+    this.breakRainEnabled.update((value) => !value);
+    this.updateBreakSoundscape();
+    this.persistTimer();
+  }
+
+  protected resetCompletedRounds(): void {
+    this.completedFocusSessions.set(0);
     this.persistTimer();
   }
 
@@ -482,6 +508,7 @@ export class App implements OnDestroy {
     }
 
     this.pauseTimer();
+    this.playDoneCue();
     this.advanceSession();
   }
 
@@ -503,6 +530,7 @@ export class App implements OnDestroy {
   private pauseTimer(): void {
     this.timerRunning.set(false);
     this.clearTimerInterval();
+    this.updateBreakSoundscape();
     this.persistTimer();
   }
 
@@ -555,6 +583,7 @@ export class App implements OnDestroy {
       sessionType: this.sessionType(),
       timeLeftSeconds: this.timeLeftSeconds(),
       completedFocusSessions: this.completedFocusSessions(),
+      breakRainEnabled: this.breakRainEnabled(),
     };
 
     localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(snapshot));
@@ -618,6 +647,7 @@ export class App implements OnDestroy {
       this.breakMinutes.set(this.coerceMinutes(String(parsed.breakMinutes), 1, 60, 10));
       this.sessionType.set(parsed.sessionType);
       this.completedFocusSessions.set(Math.max(0, parsed.completedFocusSessions));
+      this.breakRainEnabled.set(parsed.breakRainEnabled === true);
 
       const maxSeconds = this.sessionMinutes(parsed.sessionType) * 60;
       const timeLeft = Math.max(1, Math.min(maxSeconds, parsed.timeLeftSeconds));
@@ -630,6 +660,105 @@ export class App implements OnDestroy {
 
   private applyTheme(): void {
     document.documentElement.dataset['theme'] = this.theme();
+  }
+
+  private prepareAudio(): void {
+    if (!this.isBrowser) {
+      return;
+    }
+
+    if (navigator.userAgent.includes('jsdom')) {
+      return;
+    }
+
+    this.startAudio = this.createAudio('audio/timer-start.wav', 0.72, false);
+    this.endAudio = this.createAudio('audio/timer-end.ogg', 0.76, false);
+    this.breakRainAudio = this.createAudio('audio/break-rain.mp3', 0.48, true);
+  }
+
+  private createAudio(src: string, volume: number, loop: boolean): HTMLAudioElement {
+    const audio = new Audio(src);
+    audio.preload = 'auto';
+    audio.volume = volume;
+    audio.loop = loop;
+    return audio;
+  }
+
+  private playAudio(audio: HTMLAudioElement | null): void {
+    if (!audio) {
+      return;
+    }
+
+    audio.pause();
+    audio.currentTime = 0;
+    void audio.play().catch(() => undefined);
+  }
+
+  private playStartCue(): void {
+    this.playAudio(this.startAudio);
+  }
+
+  private playDoneCue(): void {
+    this.stopEndCue();
+    this.playAudio(this.endAudio);
+
+    if (!this.endAudio) {
+      return;
+    }
+
+    this.endAudioTimeoutId = setTimeout(() => this.stopEndCue(), 5000);
+  }
+
+  private stopEndCue(): void {
+    if (this.endAudioTimeoutId !== null) {
+      clearTimeout(this.endAudioTimeoutId);
+      this.endAudioTimeoutId = null;
+    }
+
+    if (!this.endAudio) {
+      return;
+    }
+
+    this.endAudio.pause();
+    this.endAudio.currentTime = 0;
+  }
+
+  private updateBreakSoundscape(): void {
+    const shouldPlay =
+      this.breakRainEnabled() && this.timerRunning() && this.sessionType() === 'break';
+
+    if (shouldPlay) {
+      this.startBreakRain();
+      return;
+    }
+
+    this.stopBreakRain();
+  }
+
+  private startBreakRain(): void {
+    if (!this.isBrowser) {
+      return;
+    }
+
+    if (!this.breakRainAudio) {
+      return;
+    }
+
+    if (!this.breakRainAudio.paused) {
+      return;
+    }
+
+    this.breakRainAudio.currentTime = 0;
+    void this.breakRainAudio.play().catch(() => undefined);
+  }
+
+  private stopBreakRain(): void {
+    if (!this.breakRainAudio) {
+      return;
+    }
+
+    this.breakRainAudio.pause();
+    this.breakRainAudio.currentTime = 0;
   }
 
   private normalizeStoredTask(value: unknown): Task | null {

@@ -99,21 +99,6 @@
           </label>
 
           <div class="form-row">
-            <div class="suggestions">
-              <span>Quick ideas</span>
-
-              <div class="chips">
-                @for (suggestion of quickSuggestions; track suggestion.label) {
-                  <button
-                    type="button"
-                    class="chip"
-                    (click)="addSuggestion(suggestion.label, suggestion.priority)"
-                  >
-                    {{ suggestion.label }}
-                  </button>
-                }
-              </div>
-            </div>
 
             <button class="primary-button" type="submit" [disabled]="!draftTitle.trim()">
               Add task
@@ -230,6 +215,18 @@
           <span class="timer-rounds">{{ completedFocusSessions() }} rounds</span>
         </div>
 
+        <div class="timer-meta-row">
+          <span class="timer-rounds timer-rounds--soft">Completed focus rounds</span>
+          <button
+            type="button"
+            class="mini-ghost-button"
+            (click)="resetCompletedRounds()"
+            [disabled]="!completedFocusSessions()"
+          >
+            Reset rounds
+          </button>
+        </div>
+
         <div class="session-tabs">
           <button
             type="button"
@@ -264,6 +261,18 @@
           </button>
           <button type="button" class="ghost-button" (click)="resetTimer()">Reset</button>
           <button type="button" class="ghost-button" (click)="skipSession()">Skip</button>
+        </div>
+
+        <div class="audio-controls">
+          <button
+            type="button"
+            class="rain-button"
+            [class.is-on]="breakRainEnabled()"
+            (click)="toggleBreakRain()"
+          >
+            <span class="rain-button-icon">{{ breakRainEnabled() ? '☔' : '☁' }}</span>
+            {{ breakRainEnabled() ? 'Break rain on' : 'Break rain off' }}
+          </button>
         </div>
 
         <div class="timer-settings">

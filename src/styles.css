@@ -127,7 +127,8 @@ button {
 .chip,
 .filter-button,
 .delete-button,
-.status-option {
+.status-option,
+.rain-button {
   border: 0;
   border-radius: 14px;
   transition:
@@ -261,7 +262,9 @@ img {
 .theme-switch,
 .session-tabs,
 .timer-actions,
-.preset-row {
+.preset-row,
+.audio-controls,
+.timer-meta-row {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -436,6 +439,7 @@ img {
 .session-pill:hover,
 .primary-button:hover,
 .ghost-button:hover,
+.rain-button:hover,
 .chip:hover,
 .filter-button:hover,
 .delete-button:hover,
@@ -461,9 +465,48 @@ img {
   color: var(--ink);
 }
 
+.rain-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 170px;
+  padding: 11px 15px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 12%, var(--surface)),
+    color-mix(in srgb, var(--accent-strong) 12%, var(--surface))
+  );
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+  box-shadow: 0 10px 22px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.rain-button.is-on {
+  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+  color: #041015;
+  box-shadow: 0 16px 28px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.rain-button-icon {
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.mini-ghost-button {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 7px 12px;
+  background: var(--soft-fill);
+  color: var(--muted);
+  font-size: 0.78rem;
+  transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
 .chip,
 .filter-button,
-.status-option {
+.status-option,
+.toggle-chip {
   padding: 9px 11px;
   background: var(--soft-fill);
   color: var(--ink);
@@ -491,7 +534,14 @@ img {
 }
 
 .primary-button:disabled,
-.ghost-button:disabled {
+.ghost-button:disabled,
+.rain-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+  transform: none;
+}
+
+.mini-ghost-button:disabled {
   cursor: not-allowed;
   opacity: 0.42;
   transform: none;
@@ -636,6 +686,15 @@ img {
   align-items: center;
 }
 
+.timer-meta-row {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.timer-rounds--soft {
+  font-size: 0.78rem;
+}
+
 .session-tabs {
   align-items: center;
 }
@@ -668,6 +727,20 @@ img {
 
 .timer-actions {
   align-items: center;
+}
+
+.audio-controls {
+  align-items: center;
+}
+
+.mini-ghost-button:hover,
+.rain-button:hover {
+  transform: translateY(-1px);
+}
+
+.mini-ghost-button:hover {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  color: var(--ink);
 }
 
 .timer-settings {
@@ -761,6 +834,7 @@ img {
   .session-pill,
   .primary-button,
   .ghost-button,
+  .rain-button,
   .delete-button {
     width: 100%;
   }
